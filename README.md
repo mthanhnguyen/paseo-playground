@@ -8,7 +8,7 @@ Paseo Playground adds two pixel mascots and a cartoon whip to the conversation p
 
 Playground has been tested with Paseo Desktop 0.20.3 on Windows. Enable plugins on the Paseo host you use for agent chats.
 
-Install the tagged release from GitHub with `paseo plugin install git:mthanhnguyen/paseo-playground --ref v0.3.1`, then allow Paseo to load the plugin if prompted.
+Install the tagged release from GitHub with `paseo plugin install git:mthanhnguyen/paseo-playground --ref v0.4.0`, then allow Paseo to load the plugin if prompted.
 
 For a local installation:
 
@@ -29,7 +29,7 @@ paseo plugin ls paseo-playground
 
 - Open **Playground** in the chat pane to show either mascot or both. While the whip is on, click in the conversation pane to aim from the pointer, or use `1` for Claude and `2` for Codex. Use the whip toggle to disarm it. `Esc` exits position editing, collapses the controls, or disarms the whip, depending on what is open.
 - Hits play a whip crack, a recoil animation, and pixel sparks. Consecutive hits build a combo. At zero health, the mascot shows a six-second **BOOSTED** typing animation with sample code, then recovers. You can mute the effects in the Playground controls.
-- Choose **Move mascots** to drag the mascots and keep their placement for that chat. **Wardrobe** has a live preview and saves each mascot’s facing direction, color, clothes, and hat across chats on this device.
+- Choose **Move mascots** to drag the mascots and keep their placement for that chat. **Wardrobe** has a live preview and saves each mascot’s name, shape, facing direction, skin color, clothes, and hat across chats on this device. Clear the name to use the default label. **Reset** restores the selected mascot’s name and appearance.
 
 ![English wardrobe controls showing a back-facing customized mascot](assets/wardrobe-en.png)
 

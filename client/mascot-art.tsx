@@ -81,7 +81,10 @@ const animations: Record<Kind, Record<Mode, readonly Pose[]>> = {
     ],
   },
 };
-const claudeEyeCovers = { original: "#cc7658", rose: "#d5839e", mint: "#73bca4", violet: "#a890d8" };
+const claudeEyeCovers = {
+  original: "#cc7658", rose: "#d5839e", mint: "#73bca4", violet: "#a890d8",
+  sunset: "#efae5a", ocean: "#599fd0", slate: "#7c899f",
+};
 
 export const MascotArt = memo(function MascotArt({
   kind,
@@ -95,9 +98,9 @@ export const MascotArt = memo(function MascotArt({
   const [facing, setFacing] = useState(look.facing);
   const turnScale = useRef(new Animated.Value(1)).current;
   const back = facing === "back";
-  const sprite = getWardrobeSprite(kind, look.skin, back);
-  const clothing = getWardrobeClothing(kind, look.clothes, back);
-  const hat = getWardrobeHat(kind, look.hat, back);
+  const sprite = getWardrobeSprite(kind, look.skin, back, look.shape);
+  const clothing = getWardrobeClothing(kind, look.clothes, back, look.shape);
+  const hat = getWardrobeHat(kind, look.hat, back, look.shape);
   const mode = hit ? "hit" : turbo ? "turbo" : armed ? "armed" : "idle";
   const sequence = animations[kind][mode];
   const reaction = hit ? hitId : undefined;
@@ -180,7 +183,7 @@ export const MascotArt = memo(function MascotArt({
       >
         <Animated.View
           style={[size, glow, { transform: [{ scaleX: turnedWidth }] }]}
-          {...(preview ? {} : { dataSet: { facing, skin: look.skin, clothes: look.clothes, hat: look.hat } })}
+          {...(preview ? {} : { dataSet: { facing, shape: look.shape, skin: look.skin, clothes: look.clothes, hat: look.hat } })}
           testID={preview ? undefined : `playground-${kind}-model`}
         >
           {flash && <View pointerEvents="none" style={StyleSheet.absoluteFillObject} testID={`playground-${kind}-hit-flash`} />}

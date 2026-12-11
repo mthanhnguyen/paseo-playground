@@ -2,16 +2,19 @@ import { useSyncExternalStore } from "react";
 import { z } from "zod";
 
 export type MascotKind = "claude" | "codex";
+export const maxMascotNameLength = 24;
 
 const lookSchema = z.object({
   facing: z.enum(["front", "left", "right", "back"]),
-  skin: z.enum(["original", "rose", "mint", "violet"]),
-  clothes: z.enum(["none", "hoodie", "jacket"]),
-  hat: z.enum(["none", "cap", "beanie", "crown"]),
+  shape: z.enum(["classic", "round", "robot"]).catch("classic"),
+  skin: z.enum(["original", "rose", "mint", "violet", "sunset", "ocean", "slate"]),
+  clothes: z.enum(["none", "hoodie", "jacket", "raincoat", "space", "tux"]),
+  hat: z.enum(["none", "cap", "beanie", "crown", "bucket", "helmet", "wizard"]),
+  name: z.string().max(maxMascotNameLength).catch(""),
 });
 
 export type MascotLook = z.infer<typeof lookSchema>;
-export const originalLook: MascotLook = { facing: "front", skin: "original", clothes: "none", hat: "none" };
+export const originalLook: MascotLook = { facing: "front", shape: "classic", skin: "original", clothes: "none", hat: "none", name: "" };
 const wardrobeSchema = z.object({
   claude: lookSchema.catch(originalLook),
   codex: lookSchema.catch(originalLook),

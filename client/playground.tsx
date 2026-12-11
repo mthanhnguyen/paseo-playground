@@ -435,6 +435,7 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
                 mascot={mascot}
                 look={looks[kind]}
                 center={center}
+                stageWidth={bounds.width}
                 bottom={bounds.height - center.y - spriteCenter}
                 leftSide={center.x < bounds.width / 2}
                 health={health[kind]}
@@ -462,10 +463,11 @@ function positionPan(center: Point, bounds: Bounds): number {
   return bounds.width ? (center.x / bounds.width - 0.5) * 1.05 : 0;
 }
 
-function MascotBadge({ mascot, look, center, bottom, leftSide, health, armed, editing, impact, turboUntil, onStrike }: {
+function MascotBadge({ mascot, look, center, stageWidth, bottom, leftSide, health, armed, editing, impact, turboUntil, onStrike }: {
   mascot: Mascot;
   look: MascotLook;
   center: Point;
+  stageWidth: number;
   bottom: number;
   leftSide: boolean;
   health: number;
@@ -477,6 +479,12 @@ function MascotBadge({ mascot, look, center, bottom, leftSide, health, armed, ed
 }) {
   const hit = impact !== undefined;
   const boosting = turboUntil !== undefined;
+  const nickname = look.name.trim();
+  const name = nickname || mascot.label;
+  const nameplateWidth = boosting || !nickname
+    ? badgeWidth
+    : Math.max(badgeWidth, Math.min(stageWidth, 156, Array.from(name).length * 8 + 24));
+  const nameplateLeft = Math.max(0, Math.min(center.x - nameplateWidth / 2, stageWidth - nameplateWidth));
   const [remainingMs, setRemainingMs] = useState(0);
   useEffect(() => {
     setRemainingMs(turboUntil === undefined ? 0 : Math.max(0, turboUntil - Date.now()));
@@ -489,20 +497,31 @@ function MascotBadge({ mascot, look, center, bottom, leftSide, health, armed, ed
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Whip ${mascot.label}`}
+        accessibilityLabel={`Whip ${name}`}
         disabled={!armed}
         pointerEvents={armed ? "auto" : "none"}
         onPress={onStrike}
         style={styles.target}
         testID={`playground-strike-${mascot.kind}`}
       >
-        <View style={[styles.nameplate, look.hat !== "none" && styles.nameplateAboveHat, hit && styles.nameplateHit, boosting && styles.nameplateBoosted]}>
+        <View style={[styles.nameplate, {
+          width: nameplateWidth,
+          transform: [
+            { translateX: nameplateLeft - center.x + nameplateWidth / 2 },
+            { translateY: look.hat === "none" ? 0 : -8 },
+          ],
+        }, hit && styles.nameplateHit, boosting && styles.nameplateBoosted]}>
           <View style={styles.nameRow}>
             {boosting ? (
               <Text style={[styles.name, styles.boostedLabel]} testID={`playground-${mascot.kind}-boosted`}>BOOSTED</Text>
             ) : (
               <>
-                <Text style={styles.name}>{mascot.label}</Text>
+                <Text
+                  style={styles.name}
+                  numberOfLines={nickname ? 2 : 1}
+                  accessibilityLabel={name}
+                  testID={`playground-${mascot.kind}-name`}
+                >{name}</Text>
                 <Text style={styles.hp} testID={`playground-${mascot.kind}-hp`}>{health}</Text>
               </>
             )}
@@ -569,14 +588,13 @@ const styles = StyleSheet.create({
   mascot: { position: "absolute", width: badgeWidth, alignItems: "center" },
   mascotEditing: { cursor: "pointer", borderRadius: 4, boxShadow: "0 0 0 1px #e1bd74" },
   nameplate: { width: badgeWidth, paddingHorizontal: 4, paddingVertical: 2, borderWidth: 1, borderRadius: 2, borderColor: "#39424d", backgroundColor: "#161d29" },
-  nameplateAboveHat: { transform: [{ translateY: -8 }] },
   nameplateHit: { borderColor: "#ffd286" },
   nameplateBoosted: { borderColor: "#6bc9a3", backgroundColor: "#17362c" },
-  nameRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 2 },
-  name: { color: "#fbfcff", fontFamily: "monospace", fontSize: 9, fontWeight: "800", letterSpacing: 0.4 },
+  nameRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4, marginBottom: 2 },
+  name: { flexShrink: 1, color: "#fbfcff", fontFamily: "monospace", fontSize: 9, fontWeight: "800", letterSpacing: 0.4 },
   boostedLabel: { color: "#a2ffd2" },
   boostFill: { height: 2, backgroundColor: "#71eeb2" },
   hp: { color: "#e6eaf2", fontSize: 8, fontVariant: ["tabular-nums"] },
   healthTrack: { height: 2, backgroundColor: "#334155" },
-  target: { alignItems: "center" },
+  target: { width: badgeWidth, alignItems: "center" },
 });
