@@ -13,6 +13,7 @@ interface ChatElement {
   readonly isConnected: boolean;
   readonly ownerDocument: { defaultView: ChatWindow | null };
   readonly parentElement: ChatElement | null;
+  readonly style?: { zIndex: string };
   closest(selector: string): ChatElement | null;
   getBoundingClientRect(): ChatFrame;
   checkVisibility?(options: { opacityProperty: boolean; visibilityProperty: boolean }): boolean;
@@ -33,12 +34,27 @@ interface ChatWindow {
   cancelAnimationFrame(frame: number): void;
 }
 
-export function discoverNativeChatSurface(anchor: unknown): ChatElement | null {
+function chatFooter(anchor: unknown) {
   const node = anchor as Partial<ChatElement> | null;
-  const footer = node?.closest?.('[data-testid="plugin-chat-footer-items"]');
+  return node?.closest?.('[data-testid="plugin-chat-footer-items"]');
+}
+
+export function discoverNativeChatSurface(anchor: unknown): ChatElement | null {
   // In 0.20.3 the footer is under the transcript viewport, outside its translated rows.
   // AgentPanel's web ComposerDock renders the composer in a separate sibling branch.
-  return footer?.closest('[data-testid="agent-chat-scroll"]') ?? null;
+  return chatFooter(anchor)?.closest('[data-testid="agent-chat-scroll"]') ?? null;
+}
+
+export function raisePlaygroundForEditing(anchor: unknown): (() => void) | undefined {
+  const style = chatFooter(anchor)?.style;
+  if (!style) return;
+  // The footer creates a stacking context above which a descendant alone cannot draw.
+  const previous = style.zIndex;
+  const raised = "20";
+  style.zIndex = raised;
+  return () => {
+    if (style.zIndex === raised) style.zIndex = previous;
+  };
 }
 
 export function observeNativeChatSurface(

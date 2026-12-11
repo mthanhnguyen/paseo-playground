@@ -1,39 +1,65 @@
 import type { Bounds, Point } from "./strike";
+import type { MascotKind } from "./wardrobe";
 
-type MascotKind = "claude" | "codex";
 export type MascotPosition = { x: number; y: number };
-export type MascotPositions = { claude: MascotPosition | null; codex: MascotPosition | null };
+export type MascotPositions = Record<MascotKind, MascotPosition | null>;
 
-export const defaultPositions: MascotPositions = { claude: null, codex: null };
+export const defaultPositions: MascotPositions = { claude: null, codex: null, custom: null };
+export const resizeCorners = ["nw", "ne", "sw", "se"] as const;
+export type ResizeCorner = (typeof resizeCorners)[number];
+export const minMascotScale = 0.75;
+export const maxMascotScale = 3;
+export const defaultCustomScale = 1.25;
 
 const halfBadgeWidth = 34;
 const topClearance = 58;
 const bottomClearance = 8 + 24;
+const edgeInset = 8;
+const nameplateClearance = 45;
 
-function safeArea({ width, height }: Bounds) {
-  const left = Math.min(halfBadgeWidth, width / 2);
-  const top = Math.min(topClearance, height * topClearance / (topClearance + bottomClearance));
-  return { left, right: width - left, top, bottom: Math.max(top, height - bottomClearance) };
+function safeArea({ width, height }: Bounds, artSize?: number, kind: MascotKind = "custom") {
+  const half = artSize === undefined ? 0 : artSize / 2;
+  const left = Math.min(Math.max(halfBadgeWidth, half + edgeInset), width / 2);
+  const upperInset = Math.max(topClearance, half + (kind === "custom" ? nameplateClearance : 34));
+  const lowerInset = Math.max(bottomClearance, half + edgeInset);
+  const top = Math.min(upperInset, height * upperInset / (upperInset + lowerInset));
+  return { left, right: width - left, top, bottom: Math.max(top, height - lowerInset) };
 }
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export function mascotCenter(kind: MascotKind, bounds: Bounds, position: MascotPosition | null): Point {
-  const { left, right, top, bottom } = safeArea(bounds);
+export function constrainMascotScale(scale: number): number {
+  return clamp(scale, minMascotScale, maxMascotScale);
+}
+
+export function fitMascotScale(scale: number, bounds: Bounds, spriteSize: number): number {
+  const available = Math.min(bounds.width - 2 * edgeInset, bounds.height - nameplateClearance - edgeInset);
+  return Math.min(scale, Math.max(1, available) / spriteSize);
+}
+
+export function scaleFromCorner(scale: number, delta: Point, corner: ResizeCorner, spriteSize: number): number {
+  const horizontal = corner.endsWith("e") ? delta.x : -delta.x;
+  const vertical = corner.startsWith("s") ? delta.y : -delta.y;
+  return constrainMascotScale(Math.round((scale + (horizontal + vertical) / spriteSize) * 100) / 100);
+}
+
+export function mascotCenter(kind: MascotKind, bounds: Bounds, position: MascotPosition | null, artSize?: number): Point {
+  const { left, right, top, bottom } = safeArea(bounds, artSize, kind);
   if (position) {
     return {
       x: left + clamp(position.x, 0, 1) * (right - left),
       y: top + clamp(position.y, 0, 1) * (bottom - top),
     };
   }
+  if (kind === "custom") return { x: bounds.width / 2, y: bottom };
   const inset = Math.min(90, Math.max(54, bounds.width * 0.105)) * 0.65;
   return { x: clamp(kind === "claude" ? inset : bounds.width - inset, left, right), y: bottom };
 }
 
-export function positionFromCenter(center: Point, bounds: Bounds): MascotPosition {
-  const { left, right, top, bottom } = safeArea(bounds);
+export function positionFromCenter(center: Point, bounds: Bounds, artSize?: number, kind?: MascotKind): MascotPosition {
+  const { left, right, top, bottom } = safeArea(bounds, artSize, kind);
   return {
     x: left === right ? 0.5 : clamp((center.x - left) / (right - left), 0, 1),
     y: top === bottom ? 0.5 : clamp((center.y - top) / (bottom - top), 0, 1),
@@ -41,7 +67,7 @@ export function positionFromCenter(center: Point, bounds: Bounds): MascotPositio
 }
 
 interface DragHandlers {
-  start(kind: MascotKind, point: Point): boolean;
+  start(kind: MascotKind, point: Point, corner?: ResizeCorner): boolean;
   move(kind: MascotKind, point: Point): void;
   end(kind: MascotKind, point: Point): void;
   cancel(): void;
@@ -75,9 +101,12 @@ interface DragTarget {
   closest?(selector: string): { getAttribute(name: "data-testid"): string | null } | null;
 }
 
-const claudeHandle = "playground-drag-claude";
-const codexHandle = "playground-drag-codex";
-const handleSelector = `[data-testid="${claudeHandle}"], [data-testid="${codexHandle}"]`;
+const handles = new Map<string, { kind: MascotKind; corner?: ResizeCorner }>();
+for (const kind of ["claude", "codex", "custom"] as const) {
+  handles.set(`playground-drag-${kind}`, { kind });
+  for (const corner of resizeCorners) handles.set(`playground-resize-${kind}-${corner}`, { kind, corner });
+}
+const handleSelector = Array.from(handles.keys(), (id) => `[data-testid="${id}"]`).join(", ");
 const capture = { capture: true };
 
 export function listenForMascotDrags(ref: unknown, handlers: DragHandlers): () => void {
@@ -106,11 +135,10 @@ export function listenForMascotDrags(ref: unknown, handlers: DragHandlers): () =
   function down(event: StagePointerEvent) {
     if (active || event.button !== 0) return;
     const target = event.target as DragTarget | null;
-    const handle = target?.closest?.(handleSelector)?.getAttribute("data-testid");
-    if (handle !== claudeHandle && handle !== codexHandle) return;
-    const kind = handle === claudeHandle ? "claude" : "codex";
-    if (!handlers.start(kind, localPoint(event))) return;
-    active = { kind, pointerId: event.pointerId };
+    const id = target?.closest?.(handleSelector)?.getAttribute("data-testid");
+    const handle = id ? handles.get(id) : undefined;
+    if (!handle || !handlers.start(handle.kind, localPoint(event), handle.corner)) return;
+    active = { kind: handle.kind, pointerId: event.pointerId };
     try {
       stage.setPointerCapture(event.pointerId);
     } catch {

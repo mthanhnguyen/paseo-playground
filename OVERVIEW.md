@@ -1,11 +1,9 @@
-Paseo Playground adds two pixel mascots and a cartoon whip to the conversation pane in Paseo Desktop. The mascots appear above the composer when you open an agent chat.
+Paseo Playground adds two pixel mascots, Claude and Codex, above the composer in an agent chat. A 32 × 32 pixel editor lets you draw a third mascot called Custom.
 
-Click in the conversation pane to swing the whip toward the nearest visible mascot, or use `1` for Claude and `2` for Codex. Hits play a sound and show pixel sparks. A mascot at zero health briefly shows a **BOOSTED** typing animation with preset code snippets before recovering. Health, combos, and **BOOSTED** are local game states.
+Click in the conversation pane to swing a cartoon whip or use `1` for Claude, `2` for Codex, and `3` for Custom. Hits play a sound and show pixel sparks. At zero health, a mascot plays a six-second **BOOSTED** typing animation with preset code snippets, then recovers.
 
-Playground has been tested with Paseo Desktop 0.20.3 on Windows. Enable plugins for the chat’s host and allow Playground to load in the app if prompted. The overlay depends on Paseo’s desktop chat layout and stays hidden if the conversation viewport is unavailable.
+Enable plugins for the chat’s host and allow Playground to load in the app if prompted. Playground has been tested with Paseo Desktop 0.20.3 on Windows. The overlay requires a compatible chat viewport and stays hidden in the native mobile app.
 
-The Playground controls let you choose which mascots appear, mute sound, and turn the whip off. You can drag the mascots in position editing mode and customize each mascot's name, shape, facing direction, color, outfit, and hat in the wardrobe.
+The Playground controls let you choose which mascots appear, mute the sound, and turn off the whip. Move or resize any visible mascot in the chat pane. The Wardrobe lets you name each mascot and change its facing direction. Claude and Codex also have shape, color, outfit, and hat options.
 
-The plugin uses the host and chat identifiers to save positions per conversation and stores wardrobe choices on the device. Gameplay uses bundled art and locally synthesized audio, with no network requests or telemetry. The plugin does not read chat messages or send prompts to an agent.
-
-Paseo Playground is an independent project unaffiliated with Paseo, Anthropic, or OpenAI.
+All chats in the same app profile share mascot positions, sizes, wardrobe settings, the Custom drawing, and visibility, whip, and sound preferences. The plugin keeps these settings in local storage and uses the host and chat identifiers to look up placements saved by earlier versions. Health, combos, and **BOOSTED** are temporary game state in each chat. Gameplay uses bundled art and locally synthesized audio. Playground makes no network requests, reads no chat messages, and sends no prompts to an agent.

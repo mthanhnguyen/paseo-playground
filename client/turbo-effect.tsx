@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { Animated, Easing, StyleSheet, Text, View } from "react-native";
+import type { MascotKind } from "./wardrobe";
 
 const snippets = ["git diff", "let n = 0", "run()", "=> ok", "await task", "n++", "parse(x)", "return true"];
+const effectHeight = 48;
 const codeIntervalMs = 400;
 const codeLifetimeMs = 1050;
 const tapFrames = [0, 0.16, 0.34, 0.5, 0.66, 0.84, 1];
@@ -9,12 +11,14 @@ const keyOffsets = [5, 10, 15, 20, 25, 30, 35];
 const colors = {
   claude: { sleeve: "#9e4a39", hand: "#ffc19a", accent: "#86f7b8" },
   codex: { sleeve: "#414b79", hand: "#d1e0fb", accent: "#92d9ff" },
+  custom: { sleeve: "#744597", hand: "#f6c1ed", accent: "#dca1ff" },
 };
 
-export function TurboEffect({ kind, durationMs, leftSide: isLeft }: {
-  kind: "claude" | "codex";
+export function TurboEffect({ kind, durationMs, leftSide: isLeft, scale = 1 }: {
+  kind: MascotKind;
   durationMs: number;
   leftSide: boolean;
+  scale?: number;
 }) {
   const elapsed = useRef(new Animated.Value(0)).current;
   const tap = useRef(new Animated.Value(0)).current;
@@ -53,7 +57,11 @@ export function TurboEffect({ kind, durationMs, leftSide: isLeft }: {
   if (durationMs <= 0) return null;
 
   return (
-    <View pointerEvents="none" style={styles.effect} testID={`playground-turbo-${kind}`}>
+    <View
+      pointerEvents="none"
+      style={[styles.effect, { transform: [{ translateY: effectHeight * (1 - scale) / 2 }, { scale }] }]}
+      testID={`playground-turbo-${kind}`}
+    >
       <View
         style={styles.codeLayer}
         aria-hidden={true}
@@ -64,7 +72,9 @@ export function TurboEffect({ kind, durationMs, leftSide: isLeft }: {
         {Array.from({ length: Math.ceil(durationMs / codeIntervalMs) }, (_, index) => {
           const start = index * codeIntervalMs;
           const end = start + codeLifetimeMs;
-          const accent = index % 2 === 0 ? "#86f7b8" : "#92d9ff";
+          const accent = kind === "custom"
+            ? (index % 2 === 0 ? palette.accent : palette.hand)
+            : (index % 2 === 0 ? "#86f7b8" : "#92d9ff");
           return (
             <Animated.View key={start} style={[styles.code, isLeft ? styles.codeLeft : styles.codeRight, {
               bottom: 15 + (index % 3) * 4,
@@ -114,7 +124,7 @@ export function TurboEffect({ kind, durationMs, leftSide: isLeft }: {
 }
 
 const styles = StyleSheet.create({
-  effect: { position: "absolute", left: 0, right: 0, bottom: 0, height: 48 },
+  effect: { position: "absolute", left: 0, right: 0, bottom: 0, height: effectHeight },
   codeLayer: { ...StyleSheet.absoluteFillObject },
   code: { position: "absolute", width: 102 },
   codeLeft: { left: 50, alignItems: "flex-start" },

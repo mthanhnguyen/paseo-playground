@@ -9,6 +9,7 @@ export default function contribute(client: PluginClientContext): () => void {
   const shortcuts = [
     { action: "strike-claude", title: "Whip Claude", combo: "1" },
     { action: "strike-codex", title: "Whip Codex", combo: "2" },
+    { action: "strike-custom", title: "Whip custom mascot", combo: "3" },
     { action: "disarm-whip", title: "Turn off the Playground whip", combo: "Escape" },
   ].map(({ action, title, combo }) => {
     const removeAction = client.addAction({ id: action, title, context: "global" });

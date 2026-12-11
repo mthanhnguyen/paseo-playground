@@ -1,48 +1,59 @@
 import { useActionHandler, useActionScope, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
 import { Modal } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
-import { z } from "zod";
 import { ImpactEffect, impactDurationMs } from "./impact-effect";
-import { MascotArt } from "./mascot-art";
-import { defaultPositions, listenForMascotDrags, mascotCenter, positionFromCenter, type MascotPosition, type MascotPositions } from "./mascot-position";
-import { observeNativeChatSurface, type NativeChatSurface } from "./native-chat-surface";
+import { MascotArt, presetMascotFrameSize } from "./mascot-art";
+import { drawingSpriteSize } from "./mascot-drawing";
+import {
+  constrainMascotScale, defaultPositions, fitMascotScale, listenForMascotDrags, mascotCenter,
+  maxMascotScale, minMascotScale, positionFromCenter, resizeCorners, scaleFromCorner,
+  type ResizeCorner, type MascotPosition,
+} from "./mascot-position";
+import { observeNativeChatSurface, raisePlaygroundForEditing, type NativeChatSurface } from "./native-chat-surface";
+import { setPlaygroundPreferences, setSharedMascotPosition, usePlaygroundPreferences } from "./preferences";
 import { createPlaygroundSound } from "./sound";
 import { listenForStageClicks } from "./stage-click";
 import { contactMs, nearestTarget, sampleStrike, strikeDurationMs, swingMs, type Bounds, type Point } from "./strike";
 import { TurboEffect } from "./turbo-effect";
-import { useWardrobe, type MascotLook } from "./wardrobe";
+import { setMascotLook, useWardrobe, type MascotKind, type MascotLook } from "./wardrobe";
 import { WardrobeControls } from "./wardrobe-controls";
 import { createWhipCanvas } from "./web";
 
 const mascots = [
   { kind: "claude", label: "CLAUDE", color: "#f99a77" },
   { kind: "codex", label: "CODEX", color: "#a3bdff" },
+  { kind: "custom", label: "CUSTOM", color: "#99e0bf" },
 ] as const;
 type Mascot = (typeof mascots)[number];
 type Kind = Mascot["kind"];
-type MascotChoice = "both" | Kind;
 const choices = [
+  { id: "all", label: "All" },
   { id: "both", label: "Both" },
   { id: "claude", label: "Claude" },
   { id: "codex", label: "Codex" },
+  { id: "custom", label: "Custom" },
 ] as const;
-const mascotsByChoice = { both: mascots, claude: [mascots[0]], codex: [mascots[1]] };
-const fullHealth = { claude: 100, codex: 100 };
+const fullHealth = { claude: 100, codex: 100, custom: 100 };
+const sizeStep = 0.25;
 const spriteCenter = 24;
 const badgeWidth = 68;
 export const strikeScope = "playground-strike";
 const comboWindowMs = 2600;
 const turboDurationMs = 6000;
-const positionSchema = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }).nullable();
-const positionsSchema = z.object({ claude: positionSchema, codex: positionSchema });
 const fixedPosition = "fixed" as ViewStyle["position"];
-declare const localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void };
+const dragSurfaceStyle = { touchAction: "none", userSelect: "none" } as ViewStyle;
 
 interface Impact {
   time: number;
   damage: number;
   combo: number;
+}
+
+interface LayoutPreview {
+  kind: Kind;
+  position: MascotPosition;
+  scale?: number;
 }
 
 export function Playground(props: PluginChatFooterItemProps) {
@@ -53,7 +64,12 @@ export function Playground(props: PluginChatFooterItemProps) {
 function NativePlayground({ agentId, host, theme }: PluginChatFooterItemProps) {
   const anchor = useRef<View>(null);
   const [surface, setSurface] = useState<NativeChatSurface | null>(null);
+  const [editing, setEditing] = useState(false);
   useEffect(() => observeNativeChatSurface(anchor.current, setSurface), []);
+  const viewport = surface?.viewport;
+  useEffect(() => {
+    if (editing && viewport) return raisePlaygroundForEditing(anchor.current);
+  }, [editing, viewport]);
 
   return (
     <View ref={anchor} style={styles.anchor} pointerEvents="box-none" testID="playground-chat-anchor">
@@ -73,7 +89,10 @@ function NativePlayground({ agentId, host, theme }: PluginChatFooterItemProps) {
           <PlaygroundScene
             theme={theme}
             clickSurface={surface.viewport}
-            positionKey={`paseo-playground:positions:${host.id}:${agentId}`}
+            hostId={host.id}
+            agentId={agentId}
+            editing={editing}
+            setEditing={setEditing}
           />
         </View>
       )}
@@ -81,35 +100,48 @@ function NativePlayground({ agentId, host, theme }: PluginChatFooterItemProps) {
   );
 }
 
-function readPositions(key: string): MascotPositions {
-  try {
-    const parsed = positionsSchema.safeParse(JSON.parse(localStorage.getItem(key) ?? "null"));
-    if (parsed.success) return parsed.data;
-  } catch {}
-  return defaultPositions;
-}
-
-function PlaygroundScene({ theme, clickSurface, positionKey }: {
+function PlaygroundScene({ theme, clickSurface, hostId, agentId, editing, setEditing }: {
   theme: PluginChatFooterItemProps["theme"];
   clickSurface: unknown;
-  positionKey: string;
+  hostId: string;
+  agentId: string;
+  editing: boolean;
+  setEditing(value: boolean): void;
 }) {
   const playStrike = useRef<(kind: Kind, origin?: Point) => void>(() => {});
   const sound = useRef<ReturnType<typeof createPlaygroundSound> | null>(null);
   const stageRef = useRef<View>(null);
   const whipMount = useRef<View>(null);
-  const [choice, setChoice] = useState<MascotChoice>("both");
-  const visibleMascots = mascotsByChoice[choice];
+  const { choice, armed, muted, positions } = usePlaygroundPreferences(hostId, agentId);
   const [bounds, setBounds] = useState<Bounds>({ width: 0, height: 0 });
-  const [armed, setArmed] = useState(true);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const looks = useWardrobe();
-  const [editing, setEditing] = useState(false);
-  const [positions, setPositions] = useState(() => readPositions(positionKey));
-  const [preview, setPreview] = useState<{ kind: Kind; position: MascotPosition }>();
+  const hasCustom = looks.custom.drawing !== null;
+  const selectedChoice = !hasCustom && (choice === "all" || choice === "custom") ? "both" : choice;
+  const visibleMascots = useMemo(() => mascots.filter(({ kind }) =>
+    (kind !== "custom" || hasCustom) &&
+    (selectedChoice === "all" || selectedChoice === kind || (selectedChoice === "both" && kind !== "custom")),
+  ), [selectedChoice, hasCustom]);
+  const customVisible = visibleMascots.some(({ kind }) => kind === "custom");
+  const claudeScale = looks.claude.scale;
+  const codexScale = looks.codex.scale;
+  const customScale = looks.custom.scale;
+  const geometry = useMemo(() => {
+    function measure(baseSize: number, savedScale: number) {
+      const scale = fitMascotScale(savedScale, bounds, baseSize);
+      return { baseSize, scale, size: baseSize * scale, limit: fitMascotScale(maxMascotScale, bounds, baseSize) };
+    }
+    return {
+      claude: measure(presetMascotFrameSize, claudeScale),
+      codex: measure(presetMascotFrameSize, codexScale),
+      custom: measure(drawingSpriteSize, customScale),
+    };
+  }, [bounds, claudeScale, codexScale, customScale]);
+  const [sizeTarget, setSizeTarget] = useState<Kind>("custom");
+  const sizingMascot = visibleMascots.find(({ kind }) => kind === sizeTarget) ?? visibleMascots[0];
+  const [preview, setPreview] = useState<LayoutPreview>();
   const [whipping, setWhipping] = useState(false);
-  const [muted, setMuted] = useState(false);
   const [health, setHealth] = useState(fullHealth);
   const [hitCount, setHitCount] = useState(0);
   const [impacts, setImpacts] = useState<Partial<Record<Kind, Impact>>>({});
@@ -117,44 +149,55 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
   const healthRef = useRef(fullHealth);
   const combo = useRef({ count: 0, lastHit: -Infinity });
   const turboTimers = useRef<Partial<Record<Kind, ReturnType<typeof setTimeout>>>>({});
+  const centerFor = useCallback((kind: MascotKind) =>
+    mascotCenter(kind, bounds, positions[kind], geometry[kind].size),
+  [bounds, positions, geometry]);
 
   const canStrike = armed && !editing && !wardrobeOpen;
   const actionScope = useActionScope(strikeScope, { active: !wardrobeOpen && (armed || editing || controlsOpen) });
   useActionHandler("strike-claude", () => playStrike.current("claude"), { scope: actionScope, enabled: canStrike });
   useActionHandler("strike-codex", () => playStrike.current("codex"), { scope: actionScope, enabled: canStrike });
+  useActionHandler("strike-custom", () => playStrike.current("custom"), { scope: actionScope, enabled: canStrike && customVisible });
   useActionHandler("disarm-whip", () => {
     if (editing) setEditing(false);
     else if (controlsOpen) setControlsOpen(false);
-    else setArmed(false);
+    else setPlaygroundPreferences({ armed: false });
   }, { scope: actionScope });
 
   useEffect(() => {
-    try {
-      localStorage.setItem(positionKey, JSON.stringify(positions));
-    } catch {}
-  }, [positionKey, positions]);
-
-  useEffect(() => {
     if (!editing || !bounds.width || !bounds.height) return;
-    let drag: { start: Point; offset: Point } | undefined;
+    let drag: { start: Point; center: Point; corner?: ResizeCorner } | undefined;
 
-    function dragPosition(point: Point): MascotPosition {
-      const offset = drag?.offset ?? { x: 0, y: 0 };
-      return positionFromCenter({ x: point.x + offset.x, y: point.y + offset.y }, bounds);
+    function draftLayout(kind: Kind, point: Point): LayoutPreview | undefined {
+      if (!drag) return;
+      const { start, center, corner } = drag;
+      const delta = { x: point.x - start.x, y: point.y - start.y };
+      const { baseSize, limit, scale: originalScale, size } = geometry[kind];
+      if (corner) {
+        const scale = Math.min(limit, scaleFromCorner(originalScale, delta, corner, baseSize));
+        if (scale === originalScale) return;
+        return { kind, position: positionFromCenter(center, bounds, baseSize * scale, kind), scale };
+      }
+      const destination = { x: center.x + delta.x, y: center.y + delta.y };
+      return { kind, position: positionFromCenter(destination, bounds, size, kind) };
     }
 
     const unlisten = listenForMascotDrags(stageRef.current, {
-      start(kind, point) {
-        const center = mascotCenter(kind, bounds, positions[kind]);
-        drag = { start: point, offset: { x: center.x - point.x, y: center.y - point.y } };
+      start(kind, point, corner) {
+        setSizeTarget(kind);
+        drag = { start: point, center: centerFor(kind), corner };
         return true;
       },
       move(kind, point) {
-        if (drag) setPreview({ kind, position: dragPosition(point) });
+        setPreview(draftLayout(kind, point));
       },
       end(kind, point) {
         if (drag && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) > 2) {
-          setPositions({ ...positions, [kind]: dragPosition(point) });
+          const next = draftLayout(kind, point);
+          if (next) {
+            setSharedMascotPosition(kind, next.position);
+            if (next.scale !== undefined) setMascotLook(kind, { scale: next.scale });
+          }
         }
         drag = undefined;
         setPreview(undefined);
@@ -168,7 +211,7 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
       unlisten();
       setPreview(undefined);
     };
-  }, [editing, bounds, positions]);
+  }, [editing, bounds, centerFor, geometry]);
 
   useEffect(() => {
     const player = createPlaygroundSound();
@@ -182,16 +225,20 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
   }, []);
 
   useEffect(() => {
+    sound.current?.setMuted(muted);
+  }, [muted]);
+
+  useEffect(() => {
     const typing = visibleMascots.filter(({ kind }) => turbo[kind] !== undefined);
     if (!typing.length) return;
     let index = 0;
     const timer = setInterval(() => {
       const kind = typing[index].kind;
-      sound.current?.play("key", positionPan(mascotCenter(kind, bounds, positions[kind]), bounds));
+      sound.current?.play("key", positionPan(centerFor(kind), bounds));
       index = (index + 1) % typing.length;
     }, 112);
     return () => clearInterval(timer);
-  }, [turbo, visibleMascots, bounds, positions]);
+  }, [turbo, visibleMascots, bounds, centerFor]);
 
   useEffect(() => {
     if (!canStrike || !bounds.width || !bounds.height) return;
@@ -245,7 +292,7 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
     playStrike.current = (kind, origin) => {
       const mascot = visibleMascots.find((entry) => entry.kind === kind);
       if (!mascot || frame !== null) return;
-      const target = mascotCenter(kind, bounds, positions[kind]);
+      const target = centerFor(kind);
       const pan = positionPan(target, bounds);
       sound.current?.unlock();
       sound.current?.play("windup", pan);
@@ -277,7 +324,7 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
       frame = requestAnimationFrame(draw);
     };
 
-    const targets = visibleMascots.map(({ kind }) => ({ ...mascotCenter(kind, bounds, positions[kind]), kind }));
+    const targets = visibleMascots.map(({ kind }) => ({ ...centerFor(kind), kind }));
     const unlisten = listenForStageClicks(clickSurface, (origin) => {
       if (origin.y < 0 || origin.y > bounds.height || origin.x < 0 || origin.x > bounds.width) return;
       const target = nearestTarget(origin, targets);
@@ -292,7 +339,16 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
       Object.values(impactTimers).forEach(clearTimeout);
       setImpacts({});
     };
-  }, [canStrike, bounds, clickSurface, positions, visibleMascots]);
+  }, [canStrike, bounds, clickSurface, centerFor, visibleMascots]);
+
+  function stepMascotSize(kind: Kind, delta: number) {
+    const { baseSize, limit, scale: originalScale } = geometry[kind];
+    const scale = Math.min(limit, constrainMascotScale(Math.round((originalScale + delta) * 100) / 100));
+    if (scale === originalScale) return;
+    const position = positionFromCenter(centerFor(kind), bounds, baseSize * scale, kind);
+    setSharedMascotPosition(kind, position);
+    setMascotLook(kind, { scale });
+  }
 
   return (
     <View style={styles.root} pointerEvents="box-none" testID="playground">
@@ -301,10 +357,36 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
         pointerEvents="box-none"
       >
         <View style={styles.launcherRow} pointerEvents="box-none">
+          {editing && sizingMascot && (
+            <View style={[styles.sizeControls, { backgroundColor: theme.colors.surface0, borderColor: theme.colors.border }]}>
+              <View accessibilityRole="radiogroup" accessibilityLabel="Mascot to resize" style={styles.mascotChoices}>
+                {visibleMascots.map(({ kind, label }) => (
+                  <Pressable key={kind} accessibilityRole="radio" accessibilityState={{ checked: sizingMascot.kind === kind }}
+                    onPress={() => setSizeTarget(kind)} style={[styles.sizeStep, sizingMascot.kind === kind && { backgroundColor: theme.colors.surface2 }]}
+                    testID={`playground-size-select-${kind}`}>
+                    <Text style={{ color: theme.colors.foreground, fontSize: 10 }}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Smaller ${sizingMascot.label} mascot`}
+                disabled={geometry[sizingMascot.kind].scale <= minMascotScale}
+                onPress={() => stepMascotSize(sizingMascot.kind, -sizeStep)} style={styles.sizeStep}>
+                <Text style={{ color: theme.colors.foreground }}>−</Text>
+              </Pressable>
+              <Text style={{ color: theme.colors.foreground, fontSize: 11 }} testID={`playground-${sizingMascot.kind}-scale`}>
+                {Math.round(((preview?.kind === sizingMascot.kind ? preview.scale : undefined) ?? geometry[sizingMascot.kind].scale) * 100)}%
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={`Larger ${sizingMascot.label} mascot`}
+                disabled={geometry[sizingMascot.kind].scale >= geometry[sizingMascot.kind].limit}
+                onPress={() => stepMascotSize(sizingMascot.kind, sizeStep)} style={styles.sizeStep}>
+                <Text style={{ color: theme.colors.foreground }}>+</Text>
+              </Pressable>
+            </View>
+          )}
           {editing && (
             <Pressable
               accessibilityRole="button"
-              onPress={() => setPositions(defaultPositions)}
+              onPress={() => setPlaygroundPreferences({ positions: defaultPositions })}
               style={[styles.controlButton, { backgroundColor: theme.colors.surface0, borderColor: theme.colors.border }]}
               testID="playground-position-reset"
             >
@@ -336,23 +418,23 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ selected: armed }}
-                onPress={() => setArmed((current) => !current)}
+                onPress={() => setPlaygroundPreferences({ armed: !armed })}
                 style={[styles.controlButton, styles.whipButton, armed && styles.whipButtonArmed]}
                 testID="playground-whip-toggle"
               >
                 <Text style={styles.buttonText}>{armed ? "Whip on" : "Arm whip"}</Text>
               </Pressable>
               <View style={styles.mascotChoices} accessibilityLabel="Mascots" accessibilityRole="radiogroup">
-                {choices.map(({ id, label }) => (
+                {choices.filter(({ id }) => (id !== "all" && id !== "custom") || hasCustom).map(({ id, label }) => (
                   <Pressable
                     key={id}
                     accessibilityRole="radio"
-                    accessibilityState={{ checked: choice === id }}
-                    onPress={() => setChoice(id)}
-                    style={[styles.mascotChoice, { backgroundColor: choice === id ? theme.colors.surface2 : theme.colors.surface0 }]}
+                    accessibilityState={{ checked: selectedChoice === id }}
+                    onPress={() => setPlaygroundPreferences({ choice: id })}
+                    style={[styles.mascotChoice, { backgroundColor: selectedChoice === id ? theme.colors.surface2 : theme.colors.surface0 }]}
                     testID={`playground-show-${id}`}
                   >
-                    <Text style={{ color: choice === id ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
+                    <Text style={{ color: selectedChoice === id ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -367,7 +449,7 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
                 style={[styles.controlButton, styles.whipButton]}
                 testID="playground-position-toggle"
               >
-                <Text style={styles.buttonText}>Move mascots</Text>
+                <Text style={styles.buttonText}>Move / resize mascots</Text>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -375,7 +457,7 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
                 onPress={() => {
                   sound.current?.setMuted(!muted);
                   if (muted) sound.current?.unlock();
-                  setMuted(!muted);
+                  setPlaygroundPreferences({ muted: !muted });
                 }}
                 style={styles.soundToggle}
                 testID="playground-sound-toggle"
@@ -401,14 +483,21 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
             >
               <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>Wardrobe ›</Text>
             </Pressable>
-            {armed && <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>Click to whip · 1 Claude · 2 Codex · Esc</Text>}
+            {armed && <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              Click to whip · 1 Claude · 2 Codex{hasCustom ? " · 3 Custom" : ""} · Esc
+            </Text>}
           </View>
         )}
       </View>
       {wardrobeOpen && (
         <Modal title="Wardrobe" open={wardrobeOpen} onOpenChange={setWardrobeOpen}>
           <Modal.Content>
-            <WardrobeControls theme={theme} looks={looks} onDone={() => setWardrobeOpen(false)} />
+            <WardrobeControls
+              theme={theme}
+              looks={looks}
+              onDone={() => setWardrobeOpen(false)}
+              onUseDrawing={() => { setPlaygroundPreferences({ choice: "all" }); setWardrobeOpen(false); }}
+            />
           </Modal.Content>
         </Modal>
       )}
@@ -428,7 +517,10 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
         >
           {bounds.width > 0 && bounds.height > 0 && visibleMascots.map((mascot) => {
             const { kind } = mascot;
-            const center = mascotCenter(kind, bounds, preview?.kind === kind ? preview.position : positions[kind]);
+            const draft = preview?.kind === kind ? preview : undefined;
+            const scale = draft?.scale ?? geometry[kind].scale;
+            const size = geometry[kind].baseSize * scale;
+            const center = draft ? mascotCenter(kind, bounds, draft.position, size) : centerFor(kind);
             return (
               <MascotBadge
                 key={kind}
@@ -436,11 +528,14 @@ function PlaygroundScene({ theme, clickSurface, positionKey }: {
                 look={looks[kind]}
                 center={center}
                 stageWidth={bounds.width}
-                bottom={bounds.height - center.y - spriteCenter}
+                bottom={bounds.height - center.y - size / 2}
+                scale={scale}
+                artSize={size}
                 leftSide={center.x < bounds.width / 2}
                 health={health[kind]}
                 armed={canStrike}
                 editing={editing}
+                selected={editing && sizingMascot?.kind === kind}
                 impact={impacts[kind]}
                 turboUntil={turbo[kind]}
                 onStrike={() => playStrike.current(kind)}
@@ -463,16 +558,19 @@ function positionPan(center: Point, bounds: Bounds): number {
   return bounds.width ? (center.x / bounds.width - 0.5) * 1.05 : 0;
 }
 
-function MascotBadge({ mascot, look, center, stageWidth, bottom, leftSide, health, armed, editing, impact, turboUntil, onStrike }: {
+function MascotBadge({ mascot, look, center, stageWidth, bottom, scale, artSize, leftSide, health, armed, editing, selected, impact, turboUntil, onStrike }: {
   mascot: Mascot;
   look: MascotLook;
   center: Point;
   stageWidth: number;
   bottom: number;
+  scale: number;
+  artSize: number;
   leftSide: boolean;
   health: number;
   armed: boolean;
   editing: boolean;
+  selected: boolean;
   impact?: Impact;
   turboUntil?: number;
   onStrike: () => void;
@@ -481,9 +579,13 @@ function MascotBadge({ mascot, look, center, stageWidth, bottom, leftSide, healt
   const boosting = turboUntil !== undefined;
   const nickname = look.name.trim();
   const name = nickname || mascot.label;
+  const width = Math.max(badgeWidth, artSize);
+  const effectLeft = (width - badgeWidth) / 2;
+  const impactBottom = artSize / 2 - spriteCenter;
+  const baseNameplateWidth = mascot.kind === "custom" ? Math.min(stageWidth, 80) : badgeWidth;
   const nameplateWidth = boosting || !nickname
-    ? badgeWidth
-    : Math.max(badgeWidth, Math.min(stageWidth, 156, Array.from(name).length * 8 + 24));
+    ? baseNameplateWidth
+    : Math.max(baseNameplateWidth, Math.min(stageWidth, 156, Array.from(name).length * 8 + 24));
   const nameplateLeft = Math.max(0, Math.min(center.x - nameplateWidth / 2, stageWidth - nameplateWidth));
   const [remainingMs, setRemainingMs] = useState(0);
   useEffect(() => {
@@ -492,7 +594,10 @@ function MascotBadge({ mascot, look, center, stageWidth, bottom, leftSide, healt
   return (
     <View
       pointerEvents={editing ? "auto" : "box-none"}
-      style={[styles.mascot, { left: center.x - badgeWidth / 2, bottom }, editing && styles.mascotEditing]}
+      style={[
+        styles.mascot, { width, left: center.x - width / 2, bottom },
+        editing && dragSurfaceStyle, editing && styles.mascotEditing, selected && styles.selectedMascot,
+      ]}
       testID={editing ? `playground-drag-${mascot.kind}` : `playground-${mascot.kind}`}
     >
       <Pressable
@@ -501,14 +606,14 @@ function MascotBadge({ mascot, look, center, stageWidth, bottom, leftSide, healt
         disabled={!armed}
         pointerEvents={armed ? "auto" : "none"}
         onPress={onStrike}
-        style={styles.target}
+        style={{ width, alignItems: "center" }}
         testID={`playground-strike-${mascot.kind}`}
       >
         <View style={[styles.nameplate, {
           width: nameplateWidth,
           transform: [
             { translateX: nameplateLeft - center.x + nameplateWidth / 2 },
-            { translateY: look.hat === "none" ? 0 : -8 },
+            { translateY: look.hat === "none" || (look.art === "drawing" && look.drawing) ? 0 : -8 },
           ],
         }, hit && styles.nameplateHit, boosting && styles.nameplateBoosted]}>
           <View style={styles.nameRow}>
@@ -534,10 +639,36 @@ function MascotBadge({ mascot, look, center, stageWidth, bottom, leftSide, healt
             )}
           </View>
         </View>
-        <MascotArt kind={mascot.kind} look={look} hit={hit} armed={armed} hitId={impact?.time} turbo={boosting} />
+        <MascotArt kind={mascot.kind} look={look} hit={hit} armed={armed} hitId={impact?.time} turbo={boosting}
+          scale={scale} staticPose={editing} />
       </Pressable>
-      {impact && <ImpactEffect key={impact.time} leftSide={leftSide} damage={impact.damage} combo={impact.combo} />}
-      {boosting && remainingMs > 0 && <TurboEffect key={turboUntil} kind={mascot.kind} leftSide={leftSide} durationMs={remainingMs} />}
+      {editing && (
+        <View pointerEvents="box-none" style={[
+          styles.resizeBox, { width: artSize, height: artSize, left: (width - artSize) / 2 },
+        ]}>
+          {resizeCorners.map((corner) => (
+            <View
+              key={corner}
+              style={[styles.resizeHandle, {
+                cursor: (corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize") as ViewStyle["cursor"],
+                [corner.startsWith("n") ? "top" : "bottom"]: -6,
+                [corner.endsWith("w") ? "left" : "right"]: -6,
+              }]}
+              testID={`playground-resize-${mascot.kind}-${corner}`}
+            />
+          ))}
+        </View>
+      )}
+      {impact && (
+        <View pointerEvents="none" style={[styles.effectAnchor, { left: effectLeft, bottom: impactBottom }]}>
+          <ImpactEffect key={impact.time} leftSide={leftSide} damage={impact.damage} combo={impact.combo} />
+        </View>
+      )}
+      {boosting && remainingMs > 0 && (
+        <View pointerEvents="none" style={[styles.effectAnchor, { left: effectLeft, bottom: 0 }]}>
+          <TurboEffect key={turboUntil} kind={mascot.kind} leftSide={leftSide} durationMs={remainingMs} scale={scale} />
+        </View>
+      )}
     </View>
   );
 }
@@ -569,14 +700,16 @@ const styles = StyleSheet.create({
   anchor: { height: 0, width: 0 },
   root: { flex: 1, minHeight: 0 },
   controlDock: { position: "absolute", top: 6, right: 14, left: 8, alignItems: "flex-end", gap: 4, zIndex: 3 },
-  launcherRow: { flexDirection: "row", gap: 4 },
+  launcherRow: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 4 },
+  sizeControls: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 4, borderWidth: 1 },
+  sizeStep: { paddingHorizontal: 6 },
   controls: { width: "100%", maxWidth: 248, gap: 6, padding: 7, borderWidth: 1, borderRadius: 6 },
   controlRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 },
   controlButton: { borderRadius: 4, paddingVertical: 3, paddingHorizontal: 8, borderWidth: 1 },
   whipButton: { borderColor: "#535b68", backgroundColor: "#262c38" },
   whipButtonArmed: { borderColor: "#e1bd74", backgroundColor: "#473522" },
   buttonText: { color: "#fff2d8", fontSize: 12, fontWeight: "700" },
-  mascotChoices: { flexDirection: "row", alignItems: "center", gap: 1 },
+  mascotChoices: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 1 },
   mascotChoice: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 },
   soundToggle: { paddingHorizontal: 7, paddingVertical: 3 },
   score: { flexDirection: "row", alignItems: "center", marginLeft: "auto", gap: 4 },
@@ -585,8 +718,12 @@ const styles = StyleSheet.create({
   stage: { position: "relative", flex: 1, minHeight: 0, overflow: "hidden" },
   gameLayer: { ...StyleSheet.absoluteFillObject, overflow: "hidden", zIndex: 1 },
   whipLayer: { ...StyleSheet.absoluteFillObject, zIndex: 2 },
-  mascot: { position: "absolute", width: badgeWidth, alignItems: "center" },
-  mascotEditing: { cursor: "pointer", borderRadius: 4, boxShadow: "0 0 0 1px #e1bd74" },
+  mascot: { position: "absolute", alignItems: "center" },
+  mascotEditing: { cursor: "move" as ViewStyle["cursor"] },
+  selectedMascot: { zIndex: 1 },
+  effectAnchor: { position: "absolute", width: badgeWidth, height: spriteCenter * 2 },
+  resizeBox: { position: "absolute", bottom: 0, borderWidth: 1, borderColor: "#e1bd74" },
+  resizeHandle: { position: "absolute", width: 10, height: 10, borderWidth: 1, borderColor: "#181a20", backgroundColor: "#ffe1a6" },
   nameplate: { width: badgeWidth, paddingHorizontal: 4, paddingVertical: 2, borderWidth: 1, borderRadius: 2, borderColor: "#39424d", backgroundColor: "#161d29" },
   nameplateHit: { borderColor: "#ffd286" },
   nameplateBoosted: { borderColor: "#6bc9a3", backgroundColor: "#17362c" },
@@ -596,5 +733,4 @@ const styles = StyleSheet.create({
   boostFill: { height: 2, backgroundColor: "#71eeb2" },
   hp: { color: "#e6eaf2", fontSize: 8, fontVariant: ["tabular-nums"] },
   healthTrack: { height: 2, backgroundColor: "#334155" },
-  target: { width: badgeWidth, alignItems: "center" },
 });

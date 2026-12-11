@@ -1,7 +1,8 @@
 {
   "id": "paseo-playground",
   "name": "Paseo Playground",
-  "description": "Customize two pixel mascots and play with a cartoon whip in the agent conversation pane.",
-  "media": ["assets/demo-en.png", "assets/wardrobe-en.png"],
+  "description": "Customize and draw pixel mascots, then play with a cartoon whip in the agent conversation pane.",
+  "icon": "assets/icon.png",
+  "media": ["assets/demo-en.png", "assets/wardrobe-en.png", "assets/resize-en.png"],
   "requirements": { "paseo": ">=0.20.3" }
 }

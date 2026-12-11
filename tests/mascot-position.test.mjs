@@ -1,14 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defaultPositions, listenForMascotDrags, mascotCenter, positionFromCenter } from "../client/mascot-position.ts";
+import { defaultPositions, fitMascotScale, listenForMascotDrags, mascotCenter, positionFromCenter, scaleFromCorner } from "../client/mascot-position.ts";
 
 const bounds = { width: 880, height: 574 };
 
 test("unset positions retain the original mirrored floor positions as the stage resizes", () => {
-  assert.deepEqual(defaultPositions, { claude: null, codex: null });
+  assert.deepEqual(defaultPositions, { claude: null, codex: null, custom: null });
   assert.deepEqual(mascotCenter("claude", bounds, defaultPositions.claude), { x: 58.5, y: 542 });
   assert.deepEqual(mascotCenter("codex", bounds, defaultPositions.codex), { x: 821.5, y: 542 });
   assert.deepEqual(mascotCenter("claude", { width: 480, height: 340 }, null), { x: 35.1, y: 308 });
+});
+
+test("a large custom mascot has room for its art and handles at every edge", () => {
+  assert.deepEqual(mascotCenter("custom", bounds, null, 120), { x: 440, y: 506 });
+  const upperLeft = { x: -100, y: -100 };
+  const position = positionFromCenter(upperLeft, bounds, 120);
+  assert.deepEqual(position, { x: 0, y: 0 });
+  assert.deepEqual(mascotCenter("custom", bounds, position, 120), { x: 68, y: 105 });
+  assert.equal(fitMascotScale(3, { width: 70, height: 350 }, 40), 1.35);
+});
+
+test("corner drags scale uniformly, reverse direction with the corner and clamp before crossing the center", () => {
+  assert.equal(scaleFromCorner(1.25, { x: 40, y: -40 }, "ne", 40), 3);
+  assert.equal(scaleFromCorner(1.25, { x: -10, y: -10 }, "nw", 40), 1.75);
+  assert.equal(scaleFromCorner(1.25, { x: 40, y: -40 }, "sw", 40), 0.75);
+  assert.equal(scaleFromCorner(1.25, { x: 20, y: -20 }, "se", 40), 1.25);
 });
 
 test("drag coordinates clamp within the overlay bounds", () => {
@@ -108,6 +124,32 @@ test("only an accepted drag handle starts capture and reports stage-local coordi
     ["end", "claude", { x: 80, y: 105 }],
   ]);
   assert.equal(stage.hasPointerCapture(1), false);
+});
+
+test("each mascot's corners and body start distinct gestures", () => {
+  const stage = new PointerStage();
+  const starts = [];
+  const dispose = listenForMascotDrags(stage, {
+    start(kind, point, corner) {
+      starts.push([kind, corner]);
+      return true;
+    },
+    move: () => {},
+    end: () => {},
+    cancel: () => {},
+  });
+
+  for (const kind of ["claude", "codex", "custom"]) {
+    stage.pointer("pointerdown", { testId: `playground-resize-${kind}-ne` });
+    stage.pointer("pointerup");
+    stage.pointer("pointerdown", { testId: `playground-drag-${kind}` });
+    stage.pointer("pointerup");
+  }
+  dispose();
+  assert.deepEqual(starts, [
+    ["claude", "ne"], ["claude", undefined], ["codex", "ne"], ["codex", undefined],
+    ["custom", "ne"], ["custom", undefined],
+  ]);
 });
 
 test("pointer cancellation, lost capture, window blur and disposal each end an active drag once", () => {

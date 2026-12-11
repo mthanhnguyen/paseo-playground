@@ -1,9 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Image, Platform, StyleSheet, View } from "react-native";
+import { drawingSpriteSize, makeDrawingSprite } from "./mascot-drawing";
 import { getWardrobeClothing, getWardrobeHat, getWardrobeSprite, wardrobeHatOffset } from "./wardrobe-art";
-import { originalLook, type MascotKind, type MascotLook } from "./wardrobe";
+import { originalLook, type MascotKind, type MascotLook, type PresetMascotKind } from "./wardrobe";
 
-type Kind = MascotKind;
+export const presetMascotFrameSize = 48;
+
 type Mode = "idle" | "armed" | "hit" | "turbo";
 type Pose = {
   ms: number;
@@ -20,7 +22,7 @@ type Pose = {
   hoodRoll?: number;
 };
 
-const animations: Record<Kind, Record<Mode, readonly Pose[]>> = {
+const animations: Record<PresetMascotKind, Record<Mode, readonly Pose[]>> = {
   claude: {
     idle: [
       { ms: 320 },
@@ -85,6 +87,7 @@ const claudeEyeCovers = {
   original: "#cc7658", rose: "#d5839e", mint: "#73bca4", violet: "#a890d8",
   sunset: "#efae5a", ocean: "#599fd0", slate: "#7c899f",
 };
+const pixelatedDrawing = { resizeMode: "contain", imageRendering: "pixelated" } as const;
 
 export const MascotArt = memo(function MascotArt({
   kind,
@@ -94,21 +97,39 @@ export const MascotArt = memo(function MascotArt({
   hitId,
   look = originalLook,
   preview = false,
-}: { kind: Kind; hit: boolean; armed?: boolean; turbo?: boolean; hitId?: number; look?: MascotLook; preview?: boolean }) {
-  const [facing, setFacing] = useState(look.facing);
+  scale = 1,
+  staticPose = false,
+}: {
+  kind: MascotKind;
+  hit: boolean;
+  armed?: boolean;
+  turbo?: boolean;
+  hitId?: number;
+  look?: MascotLook;
+  preview?: boolean;
+  scale?: number;
+  staticPose?: boolean;
+}) {
+  const drawing = useMemo(
+    () => kind === "custom" && look.drawing ? makeDrawingSprite(look.drawing) : null,
+    [kind, look.drawing],
+  );
+  const requestedFacing = drawing && look.facing === "back" ? "front" : look.facing;
+  const [facing, setFacing] = useState(requestedFacing);
   const turnScale = useRef(new Animated.Value(1)).current;
   const back = facing === "back";
-  const sprite = getWardrobeSprite(kind, look.skin, back, look.shape);
-  const clothing = getWardrobeClothing(kind, look.clothes, back, look.shape);
-  const hat = getWardrobeHat(kind, look.hat, back, look.shape);
-  const mode = hit ? "hit" : turbo ? "turbo" : armed ? "armed" : "idle";
-  const sequence = animations[kind][mode];
+  const sprite = kind === "custom" ? drawing : getWardrobeSprite(kind, look.skin, back, look.shape);
+  const hasSprite = sprite !== null;
+  const clothing = kind === "custom" ? undefined : getWardrobeClothing(kind, look.clothes, back, look.shape);
+  const hat = kind === "custom" ? undefined : getWardrobeHat(kind, look.hat, back, look.shape);
+  const mode = staticPose ? "idle" : hit ? "hit" : turbo ? "turbo" : armed ? "armed" : "idle";
+  const sequence = animations[kind === "custom" ? "claude" : kind][mode];
   const reaction = hit ? hitId : undefined;
   const [frame, setFrame] = useState<{ sequence: readonly Pose[]; reaction?: number; index: number }>();
-  const index = frame?.sequence === sequence && frame.reaction === reaction ? frame.index : 0;
+  const index = !staticPose && frame?.sequence === sequence && frame.reaction === reaction ? frame.index : 0;
 
   useEffect(() => {
-    if (preview) return;
+    if (preview || staticPose || !hasSprite) return;
     let index = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -125,35 +146,40 @@ export const MascotArt = memo(function MascotArt({
     return () => {
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [mode, reaction, sequence, preview]);
+  }, [mode, reaction, sequence, preview, staticPose, hasSprite]);
 
   useEffect(() => {
     let unturn: ReturnType<typeof Animated.timing> | undefined;
-    if (preview || Platform.OS !== "web" || facing === look.facing) {
-      setFacing(look.facing);
+    if (preview || Platform.OS !== "web" || facing === requestedFacing) {
+      setFacing(requestedFacing);
       turnScale.setValue(1);
       return;
     }
     const turn = Animated.timing(turnScale, { toValue: 0.28, duration: 85, useNativeDriver: false, isInteraction: false });
     turn.start(({ finished }) => {
       if (!finished) return;
-      setFacing(look.facing);
+      setFacing(requestedFacing);
       unturn = Animated.timing(turnScale, { toValue: 1, duration: 105, useNativeDriver: false, isInteraction: false });
       unturn.start();
     });
     return () => { turn.stop(); unturn?.stop(); };
   // Keep both halves of the turn together when the displayed sprite changes midway.
-  }, [look.facing, preview, turnScale]);
+  }, [requestedFacing, preview, turnScale]);
+
+  const heading = facing === "left" ? -0.87 : facing === "right" ? 0.87 : 1;
+  const turnedWidth = useMemo(() => Animated.multiply(turnScale, heading), [turnScale, heading]);
+  if (!sprite) return null;
 
   const {
     x = 0, y = 0, scaleX = 1, scaleY = 1, roll = 0, flash, blink,
     hoodX = 0, hoodY = 0, hoodScaleY = 1, hoodRoll = 0,
   } = sequence[index];
   const size = { width: sprite.width, height: sprite.height };
+  const frameSize = (kind === "custom" ? drawingSpriteSize : presetMascotFrameSize) * scale;
   const spriteId = preview ? undefined : `playground-${kind}-sprite`;
-  const tint = flash ? { tintColor: flash === "white" ? "#fffdf5" : "#ffd477" } : undefined;
+  const tint = flash ? { tintColor: flash === "white" ? "#fffdf5" : kind === "custom" ? "#f7b6f5" : "#ffd477" } : undefined;
   const glow = Platform.OS === "web" && flash
-    ? (flash === "white" ? styles.whiteGlow : styles.goldGlow)
+    ? (kind === "custom" ? styles.customGlow : flash === "white" ? styles.whiteGlow : styles.goldGlow)
     : undefined;
   const hoodTransform = {
     transform: [
@@ -163,18 +189,19 @@ export const MascotArt = memo(function MascotArt({
       { scaleY: hoodScaleY },
     ],
   };
-  const heading = facing === "left" ? -0.87 : facing === "right" ? 0.87 : 1;
-  const turnedWidth = useMemo(() => Animated.multiply(turnScale, heading), [turnScale, heading]);
   const hoodSize = { width: sprite.width, height: hoodHeight };
 
   return (
-    <View pointerEvents="none" style={styles.frame}>
+    <View pointerEvents="none" style={[styles.frame, { width: frameSize, height: frameSize }]}>
       <View
         testID={preview ? undefined : `playground-${kind}-pose-${mode}-${index}`}
-        style={[size, {
+        style={[styles.pose, size, {
           transform: [
+            // Keep the original bottom edge fixed as the layered pose scales.
+            { translateY: size.height * (1 - scale) / 2 },
+            { scale },
             { translateX: x },
-            { translateY: y + sprite.height * (1 - scaleY) / 2 },
+            { translateY: y + size.height * (1 - scaleY) / 2 },
             { rotate: `${roll}deg` },
             { scaleX },
             { scaleY },
@@ -183,11 +210,13 @@ export const MascotArt = memo(function MascotArt({
       >
         <Animated.View
           style={[size, glow, { transform: [{ scaleX: turnedWidth }] }]}
-          {...(preview ? {} : { dataSet: { facing, shape: look.shape, skin: look.skin, clothes: look.clothes, hat: look.hat } })}
+          {...(preview ? {} : { dataSet: { art: drawing ? "drawing" : "preset", facing, shape: look.shape, skin: look.skin, clothes: look.clothes, hat: look.hat } })}
           testID={preview ? undefined : `playground-${kind}-model`}
         >
           {flash && <View pointerEvents="none" style={StyleSheet.absoluteFillObject} testID={`playground-${kind}-hit-flash`} />}
-          {kind === "claude" ? (
+          {drawing ? (
+            <Image source={drawing} style={[size, Platform.OS === "web" && pixelatedDrawing, tint]} resizeMode="contain" testID={spriteId} />
+          ) : kind === "claude" ? (
             <>
               <Image source={sprite} style={[size, tint]} resizeMode="contain" testID={spriteId} />
               {blink && !back && (
@@ -227,9 +256,11 @@ export const MascotArt = memo(function MascotArt({
 const hoodHeight = 32;
 
 const styles = StyleSheet.create({
-  frame: { width: 48, height: 48, alignItems: "center", justifyContent: "flex-end" },
+  frame: { alignItems: "center", justifyContent: "flex-end" },
+  pose: { flexShrink: 0 },
   whiteGlow: { filter: "drop-shadow(0 0 3px #fff3c8) drop-shadow(0 0 11px #ff9c28)" },
   goldGlow: { filter: "drop-shadow(0 0 5px #ffac38)" },
+  customGlow: { filter: "drop-shadow(0 0 3px #f8c7ff) drop-shadow(0 0 9px #b857e9)" },
   crop: { position: "absolute", left: 0, overflow: "hidden" },
   slice: { position: "absolute", left: 0, top: 0 },
   hat: { top: wardrobeHatOffset },
